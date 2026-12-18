@@ -9,109 +9,11 @@ let decryptedItems = []; // Array of { id, category, categoryLabel, title, field
 let activeCategory = "ALL";
 let searchQuery = "";
 
-// -------------------------------------------------------------
-// Core Decryption Engine (AES-256-CBC Huawei Base-93 Algorithm)
-// -------------------------------------------------------------
-const BLOCK_SIZE = 0x14;
-
-function HW_AES_AscUnvisible(encryptedStr) {
-	let buf = new Uint8Array(encryptedStr.split('').map(c => c.charCodeAt(0)));
-	for (let i = 0; i < buf.length; i++) {
-		if (0x7e === buf[i]) { // character ~
-			buf[i] = 0x1e;
-		} else {
-			buf[i] = buf[i] - 0x21; // character !
-		}
-	}
-	return buf;
-}
-
-function HW_AES_AesEnhSysToLong(buffer) {
-	let output = 0;
-	let v3 = 1;
-	for (let i = 0; i < 5; i++) {
-		output += v3 * buffer[i];
-		v3 *= 0x5D;
-	}
-	return output;
-}
-
-function HW_AES_PlainToBin(buffer) {
-	if (buffer.length % 5 !== 0) return null;
-	let output = new Uint8Array(buffer.length * 4 / 5);
-	let periodFive = 0;
-	for (let i = 0; i !== output.length; i += 4) {
-		let _long = HW_AES_AesEnhSysToLong(buffer.slice(periodFive, periodFive + 5));
-		for (let b = 0; b < 4; b++) {
-			output[i + b] = (_long >> (8 * b)) & 0xFF;
-		}
-		periodFive += 5;
-	}
-	return output;
-}
-
-function HW_AES_Trim(encryptedStr) {
-	if (!encryptedStr || encryptedStr.length < 3) return "";
-	if (encryptedStr[0] !== "$" || encryptedStr[1] !== "2" || encryptedStr[encryptedStr.length - 1] !== "$") {
-		return "";
-	}
-	return encryptedStr.substring(2, encryptedStr.length - 1);
-}
-
-const toHexString = bytes =>
-	bytes.reduce((str, byte) => str + byte.toString(16).padStart(2, '0'), '');
-
-/**
- * Decrypts any Huawei $2...$ ciphertext string.
- * Expects the raw value (XML entities already decoded).
- */
-function decryptHuaweiString(inputStr, keyHex = PASSWORD_HEX) {
-	if (!inputStr || typeof inputStr !== 'string') return "";
-	
-	let unescaped = inputStr.trim();
-
-	let trimmed = HW_AES_Trim(unescaped);
-	if (!trimmed) return "";
-
-	let unvisible = HW_AES_AscUnvisible(trimmed);
-	let blockCount = (unvisible.length / BLOCK_SIZE) >> 0;
-	if (unvisible.length !== BLOCK_SIZE * blockCount || blockCount < 1) {
-		return "";
-	}
-
-	let IV = HW_AES_PlainToBin(unvisible.slice(blockCount * BLOCK_SIZE - BLOCK_SIZE, blockCount * BLOCK_SIZE));
-	let dataAll = HW_AES_PlainToBin(unvisible.slice(0, blockCount * BLOCK_SIZE - BLOCK_SIZE));
-	if (!IV || !dataAll) return "";
-
-	try {
-		if (typeof CryptoJS !== 'undefined' && CryptoJS.AES) {
-			let result = CryptoJS.AES.decrypt(toHexString(dataAll), CryptoJS.enc.Hex.parse(keyHex), {
-				iv: CryptoJS.enc.Hex.parse(toHexString(IV)),
-				mode: CryptoJS.mode.CBC,
-				format: CryptoJS.format.Hex
-			});
-			result.sigBytes = dataAll.length;
-			let utf8Str = result.toString(CryptoJS.enc.Utf8);
-			// Clean trailing null padding bytes
-			return utf8Str.replace(/\0+$/g, '');
-		}
-	} catch (e) {
-		console.error("Decryption error:", e);
-	}
-	return "";
-}
+// Decryption core (decryptHuaweiString, decryptConfigXml, formatXml, ...) lives in js/hwconf.js
 
 // -------------------------------------------------------------
 // XML Parsing & Credential Extraction
 // -------------------------------------------------------------
-function decodeXmlEntities(str) {
-	return str.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-}
-
-function encodeXmlEntities(str) {
-	return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
-}
-
 function togglePasswordVisibility(elementId, btn) {
 	const elem = document.getElementById(elementId);
 	if (!elem) return;
@@ -721,13 +623,9 @@ function downloadDecryptedXmlFile() {
 		return;
 	}
 
-	// Replace every ciphertext in the XML with its decrypted string
-	let modifiedXml = currentXmlText;
-	const regex = /(\$2[^"<\s]+\$)/g;
-	modifiedXml = modifiedXml.replace(regex, (match) => {
-		const dec = decryptHuaweiString(decodeXmlEntities(match));
-		return dec ? encodeXmlEntities(dec) : match;
-	});
+	// Decrypt every $2...$ value in the whole file, then pretty-print it
+	const { xml, ok, failed } = decryptConfigXml(currentXmlText);
+	const modifiedXml = formatXml(xml);
 
 	const blob = new Blob([modifiedXml], { type: "application/xml;charset=utf-8" });
 	const url = URL.createObjectURL(blob);
@@ -738,7 +636,7 @@ function downloadDecryptedXmlFile() {
 	a.click();
 	document.body.removeChild(a);
 	URL.revokeObjectURL(url);
-	showToast("Decrypted XML downloaded!");
+	showToast(`Decrypted XML downloaded (${ok} values decrypted${failed ? `, ${failed} failed` : ""})`, failed ? "warning" : undefined);
 }
 
 function exportCredentialsJson() {
