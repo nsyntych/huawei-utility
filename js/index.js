@@ -63,23 +63,12 @@ const toHexString = bytes =>
 
 /**
  * Decrypts any Huawei $2...$ ciphertext string.
- * Automatically handles XML/HTML unescaping (e.g. &amp;, &quot;, &apos;, &lt;, &gt;).
+ * Expects the raw value (XML entities already decoded).
  */
 function decryptHuaweiString(inputStr, keyHex = PASSWORD_HEX) {
 	if (!inputStr || typeof inputStr !== 'string') return "";
 	
-	// Unescape HTML / XML entities
-	let unescaped = inputStr;
-	if (typeof he !== 'undefined' && he.decode) {
-		unescaped = he.decode(inputStr.trim());
-	} else {
-		unescaped = inputStr.trim()
-			.replace(/&quot;/g, '"')
-			.replace(/&apos;/g, "'")
-			.replace(/&lt;/g, '<')
-			.replace(/&gt;/g, '>')
-			.replace(/&amp;/g, '&');
-	}
+	let unescaped = inputStr.trim();
 
 	let trimmed = HW_AES_Trim(unescaped);
 	if (!trimmed) return "";
@@ -115,25 +104,12 @@ function decryptHuaweiString(inputStr, keyHex = PASSWORD_HEX) {
 // -------------------------------------------------------------
 // XML Parsing & Credential Extraction
 // -------------------------------------------------------------
-function isDummyPlaceholderPassword(plainValue, fieldName = "") {
-	if (!plainValue) return true;
-	const trimmed = String(plainValue).trim();
-	if (trimmed.length === 0) return true;
-	
-	// Single repeated character of length >= 4 (e.g. aaaaaaaaaaaaa, bbbbbbbbbbbbb, 00000000, 11111111)
-	if (/^(.)\1{3,}$/i.test(trimmed)) {
-		return true;
-	}
-	// Common placeholder sequences in router firmware
-	const placeholders = ["1234567890123", "abcdefghijklm", "0123456789012", "1234567890", "00000000", "11111111", "adminadmin", "passwordpassword"];
-	if (placeholders.includes(trimmed.toLowerCase())) {
-		return true;
-	}
-	// WEP default filler slots
-	if (fieldName.toLowerCase().includes("wep") && trimmed.length >= 5 && /^([a-z0-9])\1+$/i.test(trimmed)) {
-		return true;
-	}
-	return false;
+function decodeXmlEntities(str) {
+	return str.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+
+function encodeXmlEntities(str) {
+	return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
 function togglePasswordVisibility(elementId, btn) {
@@ -168,7 +144,6 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 	currentFileName = fileName;
 	decryptedItems = [];
 
-	let seenCiphertexts = new Set();
 	let itemId = 0;
 
 	const parser = new DOMParser();
@@ -194,7 +169,6 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 			const isAdminUser = userName.toLowerCase().includes("admin");
 
 			if (factoryPass && factoryPass.startsWith("$2")) {
-				seenCiphertexts.add(factoryPass);
 				const decrypted = decryptHuaweiString(factoryPass);
 				decryptedItems.push({
 					id: ++itemId,
@@ -211,7 +185,6 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 			}
 
 			if (pass && pass.startsWith("$2")) {
-				seenCiphertexts.add(pass);
 				const decrypted = decryptHuaweiString(pass);
 				decryptedItems.push({
 					id: ++itemId,
@@ -231,7 +204,6 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 			const iterPass = user.querySelector("X_HW_IteratePassword");
 			if (iterPass && iterPass.getAttribute("Password") && iterPass.getAttribute("Password").startsWith("$2")) {
 				const cVal = iterPass.getAttribute("Password");
-				seenCiphertexts.add(cVal);
 				decryptedItems.push({
 					id: ++itemId,
 					category: "WEB",
@@ -258,7 +230,6 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 			pskNodes.forEach(psk => {
 				const cVal = psk.getAttribute("PreSharedKey");
 				if (cVal && cVal.startsWith("$2")) {
-					seenCiphertexts.add(cVal);
 					decryptedItems.push({
 						id: ++itemId,
 						category: "WIFI",
@@ -278,7 +249,6 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 			wpsNodes.forEach(wps => {
 				const cVal = wps.getAttribute("DevicePassword");
 				if (cVal && cVal.startsWith("$2")) {
-					seenCiphertexts.add(cVal);
 					decryptedItems.push({
 						id: ++itemId,
 						category: "WIFI",
@@ -300,8 +270,7 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 				const instId = wep.getAttribute("InstanceID") || "";
 				if (cVal && cVal.startsWith("$2")) {
 					const decrypted = decryptHuaweiString(cVal);
-					if (decrypted && !isDummyPlaceholderPassword(decrypted, "WEPKey")) {
-						seenCiphertexts.add(cVal);
+					{
 						decryptedItems.push({
 							id: ++itemId,
 							category: "WIFI",
@@ -321,8 +290,7 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 			const radKey = wlan.getAttribute("X_HW_RadiusKey");
 			if (radKey && radKey.startsWith("$2")) {
 				const decrypted = decryptHuaweiString(radKey);
-				if (decrypted && !isDummyPlaceholderPassword(decrypted, "X_HW_RadiusKey")) {
-					seenCiphertexts.add(radKey);
+				{
 					decryptedItems.push({
 						id: ++itemId,
 						category: "WIFI",
@@ -346,7 +314,6 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 			const salt = cli.getAttribute("Salt") || "";
 
 			if (userpass && userpass.startsWith("$2")) {
-				seenCiphertexts.add(userpass);
 				const decrypted = decryptHuaweiString(userpass);
 				decryptedItems.push({
 					id: ++itemId,
@@ -367,7 +334,6 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 		shellNodes.forEach(node => {
 			const pass = node.getAttribute("Password");
 			if (pass && pass.startsWith("$2")) {
-				seenCiphertexts.add(pass);
 				decryptedItems.push({
 					id: ++itemId,
 					category: "SYSTEM",
@@ -385,7 +351,6 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 		sslNodes.forEach(node => {
 			const pass = node.getAttribute("CertPassword");
 			if (pass && pass.startsWith("$2")) {
-				seenCiphertexts.add(pass);
 				decryptedItems.push({
 					id: ++itemId,
 					category: "SYSTEM",
@@ -405,7 +370,6 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 			["X_HW_CertPassword", "Password", "ConnectionRequestPassword", "STUNPassword"].forEach(attr => {
 				const cVal = node.getAttribute(attr);
 				if (cVal && cVal.startsWith("$2")) {
-					seenCiphertexts.add(cVal);
 					decryptedItems.push({
 						id: ++itemId,
 						category: "SYSTEM",
@@ -426,7 +390,6 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 			const instId = token.getAttribute("InstanceID") || "";
 			const tokenVal = token.getAttribute("Token");
 			if (tokenVal && tokenVal.startsWith("$2")) {
-				seenCiphertexts.add(tokenVal);
 				decryptedItems.push({
 					id: ++itemId,
 					category: "TOKEN",
@@ -441,35 +404,52 @@ function parseAndDecryptXml(xmlString, fileName = "hw_ctree.xml", saveToHistory 
 		});
 	}
 
-	// 6. Universal Regex Scanner (Catches any remaining $2...$ ciphertext anywhere in the XML file)
-	const regex = /<([A-Za-z0-9_]+)\b[^>]*\b([A-Za-z0-9_]+)="(\$2[^"]+\$)"/g;
-	let match;
-	while ((match = regex.exec(xmlString)) !== null) {
-		const tagName = match[1];
-		const attrName = match[2];
-		const cipherVal = match[3];
+	// 6. Universal pass: every $2...$ value in the whole config (all elements, all attributes, text nodes).
+	// Values already listed above are consumed once per occurrence, so repeated identical ciphertexts still show up.
+	const listed = new Map();
+	decryptedItems.forEach(it => listed.set(it.cipherValue, (listed.get(it.cipherValue) || 0) + 1));
+	const isCipher = v => /^\$2\S+\$$/.test(v);
+	const addGeneric = (tagName, attrName, cipherVal) => {
+		const n = listed.get(cipherVal) || 0;
+		if (n > 0) { listed.set(cipherVal, n - 1); return; }
+		const decrypted = decryptHuaweiString(cipherVal);
+		const t = tagName.toLowerCase();
+		let cat = "SYSTEM";
+		if (t.includes("user")) cat = "WEB";
+		else if (t.includes("wlan") || t.includes("wifi") || t.includes("wep") || t.includes("presharedkey")) cat = "WIFI";
+		else if (t.includes("token")) cat = "TOKEN";
+		decryptedItems.push({
+			id: ++itemId,
+			category: cat,
+			categoryLabel: tagName,
+			title: `${tagName} [${attrName}]`,
+			field: attrName,
+			plainValue: decrypted || "[decryption failed]",
+			cipherValue: cipherVal,
+			isWifi: cat === "WIFI",
+			meta: { tag: tagName, attr: attrName }
+		});
+	};
 
-		if (!seenCiphertexts.has(cipherVal)) {
-			seenCiphertexts.add(cipherVal);
-			const decrypted = decryptHuaweiString(cipherVal);
-			if (decrypted && !isDummyPlaceholderPassword(decrypted, attrName)) {
-				let cat = "SYSTEM";
-				if (tagName.toLowerCase().includes("user")) cat = "WEB";
-				else if (tagName.toLowerCase().includes("wlan") || tagName.toLowerCase().includes("wifi")) cat = "WIFI";
-				else if (tagName.toLowerCase().includes("token")) cat = "TOKEN";
-
-				decryptedItems.push({
-					id: ++itemId,
-					category: cat,
-					categoryLabel: tagName,
-					title: `${tagName} [${attrName}]`,
-					field: attrName,
-					plainValue: decrypted,
-					cipherValue: cipherVal,
-					isWifi: cat === "WIFI",
-					meta: { tag: tagName, attr: attrName }
-				});
+	if (xmlDoc && !xmlDoc.getElementsByTagName("parsererror").length) {
+		xmlDoc.querySelectorAll("*").forEach(el => {
+			for (const a of el.attributes) {
+				const v = a.value.trim();
+				if (isCipher(v)) addGeneric(el.tagName, a.name, v);
 			}
+			if (el.children.length === 0) {
+				const v = el.textContent.trim();
+				if (isCipher(v)) addGeneric(el.tagName, "#text", v);
+			}
+		});
+	} else {
+		// Broken XML: scan raw text, tracking the enclosing tag
+		const regex = /<([A-Za-z_][\w:.\-]*)|([\w:.\-]+)\s*=\s*"(\$2[^"]+\$)"|>\s*(\$2[^<\s]+\$)\s*</g;
+		let match, tagName = "Unknown";
+		while ((match = regex.exec(xmlString)) !== null) {
+			if (match[1]) tagName = match[1];
+			else if (match[2]) addGeneric(tagName, match[2], decodeXmlEntities(match[3]));
+			else addGeneric(tagName, "#text", decodeXmlEntities(match[4]));
 		}
 	}
 
@@ -745,8 +725,8 @@ function downloadDecryptedXmlFile() {
 	let modifiedXml = currentXmlText;
 	const regex = /(\$2[^"<\s]+\$)/g;
 	modifiedXml = modifiedXml.replace(regex, (match) => {
-		const dec = decryptHuaweiString(match);
-		return dec ? dec : match;
+		const dec = decryptHuaweiString(decodeXmlEntities(match));
+		return dec ? encodeXmlEntities(dec) : match;
 	});
 
 	const blob = new Blob([modifiedXml], { type: "application/xml;charset=utf-8" });
